@@ -2,35 +2,33 @@
 /*
  * Smooth Tab Transition
  * Zen Browser + Sine
- * Version: 1.1.0-fixed
+ * Version: 1.1.1
  *
  * TAB TRANSITION:
  * - Independent duration, scale, blur, opacity and easing.
- * - Normal tabs animate individually.
- * - Split View is treated as ONE visual unit.
- * - Entering or leaving Split View uses one transition.
- * - Switching panels inside the same Split View
- *   does not trigger a tab transition.
+ * - Split View is treated as one visual unit.
+ * - No animation between panels of the same Split View.
+ * - Glance opening and closing are excluded.
  *
  * LOADING TRANSITION:
  * - Independent duration, scale, blur, opacity and easing.
- * - Uses the browser progress listener.
  * - Each linkedBrowser has its own loading state.
  * - Each Split View panel loads independently.
- * - The native Zen loading indicator is not blurred.
+ * - Native Zen loading indicator remains untouched.
  *
- * SPLIT VIEW:
- * - A Split View group is treated as one tab
- *   for Tab Transition.
- * - Each linkedBrowser remains independent
- *   for Loading Transition.
+ * GLANCE FIX:
+ * - Glance shadow appears only after the page finishes loading.
+ * - Glance browser is excluded from Loading Transition.
+ * - Closing Glance cannot trigger a loading animation
+ *   on the underlying parent page.
+ * - Native Glance opening and closing animations are preserved.
  */
 
 (() => {
     "use strict";
 
-    if (window.__smoothTabTransition110) return;
-    window.__smoothTabTransition110 = true;
+    if (window.__smoothTabTransition111) return;
+    window.__smoothTabTransition111 = true;
 
     const PREFIX = "smooth-tab-transition.";
 
@@ -67,14 +65,20 @@
     );
 
     /*
-     * Loading state is independent for every browser.
+     * Independent state for every linkedBrowser.
      */
     const loadingStates = new WeakMap();
 
     /*
-     * Tab animations are tracked separately.
+     * Independent tab transition animations.
      */
     const tabAnimations = new WeakMap();
+
+    /*
+     * Browsers temporarily excluded from loading animations
+     * after Glance closes.
+     */
+    const glanceSuppressedUntil = new WeakMap();
 
     /* ================================================
        PREFERENCES
@@ -265,18 +269,6 @@
        GENERIC ANIMATION
     ================================================ */
 
-    function cancelAnimation(element) {
-        if (!element) return;
-
-        try {
-            element.getAnimations().forEach(animation => {
-                animation.cancel();
-            });
-        } catch {
-            // Best-effort cancellation.
-        }
-    }
-
     function animate(
         element,
         from,
@@ -309,12 +301,240 @@
     }
 
     /* ================================================
-       TAB TRANSITION
+       GLANCE DETECTION
     ================================================ */
 
     /*
-     * Returns the normal visual container of a tab.
+     * Detects whether a browser belongs to a Glance view.
+     *
+     * Zen uses:
+     * - .zen-glance-overlay
+     * - #zen-glance-detached
+     * - zen-glance-tab
      */
+
+    function isGlanceBrowser(browser) {
+        if (!browser) return false;
+
+        if (
+            browser.closest(".zen-glance-overlay") ||
+            browser.closest("#zen-glance-detached")
+        ) {
+            return true;
+        }
+
+        try {
+            const tab = gBrowser.getTabForBrowser(browser);
+
+            if (
+                tab?.hasAttribute("zen-glance-tab") ||
+                tab?.hasAttribute("glance-id")
+            ) {
+                return true;
+            }
+        } catch {
+            // Browser may not belong to a normal tab.
+        }
+
+        return false;
+    }
+
+    function isGlanceTab(tab) {
+        return Boolean(
+            tab &&
+            (
+                tab.hasAttribute("zen-glance-tab") ||
+                tab.hasAttribute("glance-id")
+            )
+        );
+    }
+
+    /*
+     * Finds the parent tab associated with a Glance tab.
+     *
+     * The owner property is preferred.
+     * The shared glance-id is used as fallback.
+     */
+
+    function getGlanceParentTab(glanceTab) {
+        if (!glanceTab) return null;
+
+        if (
+            glanceTab.owner &&
+            glanceTab.owner !== glanceTab
+        ) {
+            return glanceTab.owner;
+        }
+
+        const glanceID = glanceTab.getAttribute("glance-id");
+
+        if (!glanceID) return null;
+
+        try {
+            return Array.from(gBrowser.tabs).find(tab => {
+                return (
+                    tab !== glanceTab &&
+                    tab.getAttribute("glance-id") === glanceID &&
+                    !tab.hasAttribute("zen-glance-tab")
+                );
+            }) || null;
+        } catch {
+            return null;
+        }
+    }
+
+    /* ================================================
+       GLANCE SHADOW CONTROL
+    ================================================ */
+
+    /*
+     * Zen normally applies:
+     *
+     * .browserStack {
+     *     box-shadow: var(--zen-big-shadow);
+     * }
+     *
+     * We temporarily hide this shadow while Glance loads.
+     *
+     * Once the top-level document finishes loading,
+     * data-stt-glance-loaded is added to browserStack.
+     *
+     * The native Zen shadow then becomes visible again.
+     */
+
+    function installGlanceShadowStyle() {
+        if (
+            document.getElementById(
+                "smooth-tab-transition-glance-style"
+            )
+        ) {
+            return;
+        }
+
+        const style = document.createElement("style");
+
+        style.id = "smooth-tab-transition-glance-style";
+
+        style.textContent = `
+            .zen-glance-overlay .browserStack:not(
+                [data-stt-glance-loaded="true"]
+            ),
+            #zen-glance-detached .browserStack:not(
+                [data-stt-glance-loaded="true"]
+            ) {
+                box-shadow: none !important;
+            }
+        `;
+
+        (document.documentElement || document).appendChild(style);
+    }
+
+    function getGlanceStack(browser) {
+        return browser?.closest(".browserStack") || null;
+    }
+
+    function setGlanceShadowLoaded(browser, loaded) {
+        if (!browser) return;
+
+        const stack = getGlanceStack(browser);
+
+        if (!stack) return;
+
+        if (loaded) {
+            stack.setAttribute(
+                "data-stt-glance-loaded",
+                "true"
+            );
+        } else {
+            stack.removeAttribute(
+                "data-stt-glance-loaded"
+            );
+        }
+    }
+
+    /* ================================================
+       GLANCE CLOSE PROTECTION
+    ================================================ */
+
+    /*
+     * When Glance closes, Zen restores the parent browser's
+     * active state. This can produce progress events even
+     * though the parent page has not actually navigated.
+     *
+     * We suppress loading animations on that parent briefly.
+     */
+
+    function suppressParentAfterGlanceClose(glanceTab) {
+        const parentTab = getGlanceParentTab(glanceTab);
+
+        const parentBrowser = parentTab?.linkedBrowser;
+
+        if (!parentBrowser) return;
+
+        glanceSuppressedUntil.set(
+            parentBrowser,
+            Date.now() + 1800
+        );
+
+        const state = loadingStates.get(parentBrowser);
+
+        if (state) {
+            clearLoadingState(
+                parentBrowser,
+                state
+            );
+        }
+    }
+
+    function isGlanceSuppressed(browser) {
+        const until = glanceSuppressedUntil.get(browser);
+
+        return Boolean(
+            until &&
+            Date.now() < until
+        );
+    }
+
+    function onGlanceOpen(event) {
+        const glanceTab = event.target;
+
+        if (!isGlanceTab(glanceTab)) return;
+
+        const parentTab = getGlanceParentTab(glanceTab);
+        const parentBrowser = parentTab?.linkedBrowser;
+
+        if (!parentBrowser) return;
+
+        /*
+         * Suppress accidental parent loading effects
+         * while Glance is being opened.
+         */
+        glanceSuppressedUntil.set(
+            parentBrowser,
+            Date.now() + 1800
+        );
+    }
+
+    function onGlanceClose(event) {
+        const glanceTab = event.target;
+
+        if (!isGlanceTab(glanceTab)) return;
+
+        suppressParentAfterGlanceClose(glanceTab);
+    }
+
+    function onGlanceTabClose(event) {
+        const tab = event.target;
+
+        if (!isGlanceTab(tab)) return;
+
+        suppressParentAfterGlanceClose(tab);
+    }
+
+    /* ================================================
+       TAB TRANSITION
+    ================================================ */
+
     function getTabContainer(tab) {
         const browser = tab?.linkedBrowser;
 
@@ -327,27 +547,12 @@
         );
     }
 
-    /*
-     * Detects a real Zen Split View group.
-     */
     function isSplitViewTab(tab) {
         return Boolean(
             tab?.group?.hasAttribute?.("split-view-group")
         );
     }
 
-    /*
-     * Returns the visual target for a tab transition.
-     *
-     * Normal tab:
-     *   Its own browser container.
-     *
-     * Split View:
-     *   The common tabpanels element.
-     *
-     * This makes the complete Split View behave
-     * like one normal tab during transitions.
-     */
     function getTabTransitionTarget(tab) {
         if (!tab) return null;
 
@@ -435,13 +640,20 @@
             return;
         }
 
+        /*
+         * Glance is handled by Zen itself.
+         * Do not apply normal tab animations to it.
+         */
+        if (
+            isGlanceTab(oldTab) ||
+            isGlanceTab(newTab)
+        ) {
+            return;
+        }
+
         const oldIsSplit = isSplitViewTab(oldTab);
         const newIsSplit = isSplitViewTab(newTab);
 
-        /*
-         * If both tabs belong to the same Split View,
-         * changing the active panel must not animate.
-         */
         if (
             oldIsSplit &&
             newIsSplit &&
@@ -454,27 +666,13 @@
         const visible = visibleFrame();
 
         /*
-         * SPECIAL SPLIT VIEW TRANSITION
-         *
-         * If either the old or the new tab belongs
-         * to a Split View, animate the shared tabpanels
-         * as ONE visual element.
-         *
-         * This avoids animating each Split View pane
-         * separately.
+         * Split View behaves as a single visual unit.
          */
         if (oldIsSplit || newIsSplit) {
             const splitTarget = gBrowser.tabpanels;
 
             if (!splitTarget) return;
 
-            /*
-             * One animation only.
-             *
-             * The new visual state enters as a single
-             * tab-like unit, regardless of how many
-             * panels are inside the Split View.
-             */
             animateTabPanel(
                 splitTarget,
                 hidden,
@@ -485,9 +683,6 @@
             return;
         }
 
-        /*
-         * NORMAL SINGLE-TAB TRANSITION
-         */
         const oldContainer = getTabTransitionTarget(oldTab);
         const newContainer = getTabTransitionTarget(newTab);
 
@@ -514,19 +709,8 @@
     }
 
     /* ================================================
-       LOADING TRANSITION
+       LOADING STATE CLEANUP
     ================================================ */
-
-    /*
-     * Loading is deliberately independent from
-     * the visual Split View group.
-     *
-     * Each linkedBrowser receives its own animation.
-     *
-     * The browser element is used instead of
-     * .browserSidebarContainer so the native Zen
-     * loading indicator remains outside the blur.
-     */
 
     function getCurrentFrame(element) {
         const style = window.getComputedStyle(element);
@@ -583,14 +767,29 @@
             return;
         }
 
+        /*
+         * Never animate the Glance browser itself.
+         *
+         * Its appearance is controlled by Zen's native
+         * Glance animation and the delayed shadow rule.
+         */
+        if (isGlanceBrowser(browser)) {
+            setGlanceShadowLoaded(browser, false);
+            return;
+        }
+
+        /*
+         * Do not animate a parent browser during
+         * Glance opening or closing.
+         */
+        if (isGlanceSuppressed(browser)) {
+            return;
+        }
+
         const previous = loadingStates.get(browser);
 
         let startFrame = visibleFrame();
 
-        /*
-         * If a new navigation starts in the same pane,
-         * continue from its current visual state.
-         */
         if (previous) {
             try {
                 startFrame = getCurrentFrame(browser);
@@ -612,10 +811,6 @@
             finishing: false
         };
 
-        /*
-         * The loading animation keeps its final
-         * blur/scale/opacity state until STATE_STOP.
-         */
         state.animation = animate(
             browser,
             startFrame,
@@ -625,10 +820,6 @@
             "forwards"
         );
 
-        /*
-         * Fallback timeout in case STATE_STOP
-         * is never received.
-         */
         state.timer = window.setTimeout(
             () => {
                 finishLoading(browser);
@@ -636,9 +827,6 @@
             settings.loadingTimeout
         );
 
-        /*
-         * Separate state for every linkedBrowser.
-         */
         loadingStates.set(
             browser,
             state
@@ -682,20 +870,12 @@
 
         let currentFrame = getLoadingHiddenFrame(settings);
 
-        /*
-         * Capture the current appearance before
-         * cancelling the entrance animation.
-         */
         try {
             currentFrame = getCurrentFrame(browser);
         } catch {
-            // Use the configured hidden frame.
+            // Use configured hidden frame.
         }
 
-        /*
-         * Cancel only the animation belonging
-         * to this particular browser.
-         */
         if (state.animation) {
             try {
                 state.animation.cancel();
@@ -706,10 +886,6 @@
             state.animation = null;
         }
 
-        /*
-         * Animate this individual pane back
-         * to its normal appearance.
-         */
         const completion = animate(
             browser,
             currentFrame,
@@ -748,27 +924,10 @@
         request,
         flags
     ) {
-        const settings = getSettings();
-
         if (
-            !settings.loadingEnabled ||
-            !shouldAnimate(settings) ||
+            !browser ||
             !webProgress?.isTopLevel
         ) {
-            if (
-                browser &&
-                !settings.loadingEnabled
-            ) {
-                const state = loadingStates.get(browser);
-
-                if (state) {
-                    clearLoadingState(
-                        browser,
-                        state
-                    );
-                }
-            }
-
             return;
         }
 
@@ -789,8 +948,62 @@
         );
 
         /*
-         * Every browser handles its own START and STOP.
+         * GLANCE BROWSER:
+         *
+         * Hide its shadow when loading starts.
+         * Restore the native shadow only after
+         * the top-level document finishes loading.
+         *
+         * No blur or scale animation is applied.
          */
+        if (isGlanceBrowser(browser)) {
+            if (isStart) {
+                setGlanceShadowLoaded(
+                    browser,
+                    false
+                );
+            }
+
+            if (isStop) {
+                setGlanceShadowLoaded(
+                    browser,
+                    true
+                );
+            }
+
+            return;
+        }
+
+        /*
+         * PARENT BROWSER:
+         *
+         * Ignore artificial loading events caused
+         * by Glance opening or closing.
+         */
+        if (isGlanceSuppressed(browser)) {
+            return;
+        }
+
+        const settings = getSettings();
+
+        if (
+            !settings.loadingEnabled ||
+            !shouldAnimate(settings)
+        ) {
+            if (!settings.loadingEnabled) {
+                const state = loadingStates.get(browser);
+
+                if (state) {
+                    clearLoadingState(
+                        browser,
+                        state
+                    );
+                }
+            }
+
+            return;
+        }
+
         if (isStart) {
             animateLoadingStart(
                 browser,
@@ -839,19 +1052,49 @@
 
     function init() {
         if (
-            window.__smoothTabTransition110Initialized
+            window.__smoothTabTransition111Initialized
         ) {
             return;
         }
 
-        window.__smoothTabTransition110Initialized = true;
+        window.__smoothTabTransition111Initialized = true;
 
         /*
-         * Tab selection listener.
+         * Install the delayed Glance shadow rule.
+         */
+        installGlanceShadowStyle();
+
+        /*
+         * Normal tab transition listener.
          */
         window.addEventListener(
             "TabSelect",
             animateTabChange,
+            true
+        );
+
+        /*
+         * Glance lifecycle events.
+         */
+        window.addEventListener(
+            "GlanceOpen",
+            onGlanceOpen,
+            true
+        );
+
+        window.addEventListener(
+            "GlanceClose",
+            onGlanceClose,
+            true
+        );
+
+        /*
+         * Backup protection:
+         * catch the Glance tab before Zen removes it.
+         */
+        window.addEventListener(
+            "TabClose",
+            onGlanceTabClose,
             true
         );
 
@@ -870,7 +1113,7 @@
         }
 
         console.log(
-            "[Smooth Tab Transition] v1.1.0-fixed loaded successfully."
+            "[Smooth Tab Transition] v1.1.1 Glance Fix loaded successfully."
         );
     }
 
