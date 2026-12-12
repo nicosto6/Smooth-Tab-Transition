@@ -1,37 +1,21 @@
 
 /*
- * Smooth Tab Transition
- * Zen Browser + Sine
- * Version: 1.1.1
+ * Smooth Tab Transition - Zen Browser + Sine
+ * Version: 1.1.2 - Glance Smooth Fix
  *
- * TAB TRANSITION:
- * - Independent duration, scale, blur, opacity and easing.
- * - Split View is treated as one visual unit.
- * - No animation between panels of the same Split View.
- * - Glance opening and closing are excluded.
- *
- * LOADING TRANSITION:
- * - Independent duration, scale, blur, opacity and easing.
- * - Each linkedBrowser has its own loading state.
- * - Each Split View panel loads independently.
- * - Native Zen loading indicator remains untouched.
- *
- * GLANCE FIX:
- * - Glance shadow appears only after the page finishes loading.
- * - Glance browser is excluded from Loading Transition.
- * - Closing Glance cannot trigger a loading animation
- *   on the underlying parent page.
- * - Native Glance opening and closing animations are preserved.
+ * Tab transition: normal tabs + Split View as one visual unit.
+ * Loading transition: independent for every linkedBrowser, including Glance.
+ * Glance: keep Zen's native open/close animations; preserve rounded clipping;
+ * show the shadow only after the Glance document finishes loading.
  */
 
 (() => {
     "use strict";
 
-    if (window.__smoothTabTransition111) return;
-    window.__smoothTabTransition111 = true;
+    if (window.__smoothTabTransition112) return;
+    window.__smoothTabTransition112 = true;
 
     const PREFIX = "smooth-tab-transition.";
-
     const DEFAULTS = {
         enabled: true,
         duration: 360,
@@ -39,7 +23,6 @@
         blur: 8,
         opacity: 0.55,
         easing: "smooth",
-
         loadingEnabled: true,
         loadingDuration: 240,
         completionDuration: 520,
@@ -48,7 +31,6 @@
         loadingOpacity: 0.55,
         loadingEasing: "smooth",
         loadingTimeout: 15000,
-
         respectReducedMotion: true
     };
 
@@ -64,32 +46,15 @@
         "(prefers-reduced-motion: reduce)"
     );
 
-    /*
-     * Independent state for every linkedBrowser.
-     */
     const loadingStates = new WeakMap();
-
-    /*
-     * Independent tab transition animations.
-     */
     const tabAnimations = new WeakMap();
+    const glanceParentGuards = new WeakMap();
 
-    /*
-     * Browsers temporarily excluded from loading animations
-     * after Glance closes.
-     */
-    const glanceSuppressedUntil = new WeakMap();
-
-    /* ================================================
-       PREFERENCES
-    ================================================ */
+    /* -------------------- PREFERENCES -------------------- */
 
     function getBool(name, fallback) {
         try {
-            return Services.prefs.getBoolPref(
-                PREFIX + name,
-                fallback
-            );
+            return Services.prefs.getBoolPref(PREFIX + name, fallback);
         } catch {
             return fallback;
         }
@@ -97,149 +62,49 @@
 
     function getString(name, fallback) {
         try {
-            return Services.prefs.getStringPref(
-                PREFIX + name,
-                String(fallback)
-            );
+            return Services.prefs.getStringPref(PREFIX + name, String(fallback));
         } catch {
             return String(fallback);
         }
     }
 
     function getNumber(name, fallback, min, max) {
-        const value = Number(
-            getString(name, fallback)
-        );
-
-        if (!Number.isFinite(value)) {
-            return fallback;
-        }
-
-        return Math.min(
-            max,
-            Math.max(min, value)
-        );
+        const value = Number(getString(name, fallback));
+        if (!Number.isFinite(value)) return fallback;
+        return Math.min(max, Math.max(min, value));
     }
 
     function getEasing(name, fallback) {
         const value = getString(name, fallback);
-
-        return (
-            EASINGS[value] ||
-            EASINGS[fallback] ||
-            EASINGS.smooth
-        );
+        return EASINGS[value] || EASINGS[fallback] || EASINGS.smooth;
     }
 
     function getSettings() {
         return {
-            enabled: getBool(
-                "enabled",
-                DEFAULTS.enabled
-            ),
+            enabled: getBool("enabled", DEFAULTS.enabled),
+            duration: getNumber("duration", DEFAULTS.duration, 50, 3000),
+            scale: getNumber("scale", DEFAULTS.scale, 0.5, 1),
+            blur: getNumber("blur", DEFAULTS.blur, 0, 40),
+            opacity: getNumber("opacity", DEFAULTS.opacity, 0, 1),
+            easing: getEasing("easing", DEFAULTS.easing),
 
-            duration: getNumber(
-                "duration",
-                DEFAULTS.duration,
-                50,
-                3000
-            ),
-
-            scale: getNumber(
-                "scale",
-                DEFAULTS.scale,
-                0.5,
-                1
-            ),
-
-            blur: getNumber(
-                "blur",
-                DEFAULTS.blur,
-                0,
-                40
-            ),
-
-            opacity: getNumber(
-                "opacity",
-                DEFAULTS.opacity,
-                0,
-                1
-            ),
-
-            easing: getEasing(
-                "easing",
-                DEFAULTS.easing
-            ),
-
-            loadingEnabled: getBool(
-                "loading-enabled",
-                DEFAULTS.loadingEnabled
-            ),
-
-            loadingDuration: getNumber(
-                "loading-duration",
-                DEFAULTS.loadingDuration,
-                50,
-                3000
-            ),
-
-            completionDuration: getNumber(
-                "completion-duration",
-                DEFAULTS.completionDuration,
-                50,
-                5000
-            ),
-
-            loadingScale: getNumber(
-                "loading-scale",
-                DEFAULTS.loadingScale,
-                0.5,
-                1
-            ),
-
-            loadingBlur: getNumber(
-                "loading-blur",
-                DEFAULTS.loadingBlur,
-                0,
-                40
-            ),
-
-            loadingOpacity: getNumber(
-                "loading-opacity",
-                DEFAULTS.loadingOpacity,
-                0,
-                1
-            ),
-
-            loadingEasing: getEasing(
-                "loading-easing",
-                DEFAULTS.loadingEasing
-            ),
-
-            loadingTimeout: getNumber(
-                "loading-timeout",
-                DEFAULTS.loadingTimeout,
-                1000,
-                60000
-            ),
-
-            respectReducedMotion: getBool(
-                "respect-reduced-motion",
-                DEFAULTS.respectReducedMotion
-            )
+            loadingEnabled: getBool("loading-enabled", DEFAULTS.loadingEnabled),
+            loadingDuration: getNumber("loading-duration", DEFAULTS.loadingDuration, 50, 3000),
+            completionDuration: getNumber("completion-duration", DEFAULTS.completionDuration, 50, 5000),
+            loadingScale: getNumber("loading-scale", DEFAULTS.loadingScale, 0.5, 1),
+            loadingBlur: getNumber("loading-blur", DEFAULTS.loadingBlur, 0, 40),
+            loadingOpacity: getNumber("loading-opacity", DEFAULTS.loadingOpacity, 0, 1),
+            loadingEasing: getEasing("loading-easing", DEFAULTS.loadingEasing),
+            loadingTimeout: getNumber("loading-timeout", DEFAULTS.loadingTimeout, 1000, 60000),
+            respectReducedMotion: getBool("respect-reduced-motion", DEFAULTS.respectReducedMotion)
         };
     }
 
     function shouldAnimate(settings) {
-        return !(
-            settings.respectReducedMotion &&
-            reducedMotion.matches
-        );
+        return !(settings.respectReducedMotion && reducedMotion.matches);
     }
 
-    /* ================================================
-       ANIMATION FRAMES
-    ================================================ */
+    /* -------------------- ANIMATION HELPERS -------------------- */
 
     function visibleFrame() {
         return {
@@ -249,7 +114,7 @@
         };
     }
 
-    function getTabHiddenFrame(settings) {
+    function tabHiddenFrame(settings) {
         return {
             transform: `scale(${settings.scale})`,
             filter: `blur(${settings.blur}px)`,
@@ -257,7 +122,7 @@
         };
     }
 
-    function getLoadingHiddenFrame(settings) {
+    function loadingHiddenFrame(settings) {
         return {
             transform: `scale(${settings.loadingScale})`,
             filter: `blur(${settings.loadingBlur}px)`,
@@ -265,309 +130,351 @@
         };
     }
 
-    /* ================================================
-       GENERIC ANIMATION
-    ================================================ */
-
-    function animate(
-        element,
-        from,
-        to,
-        duration,
-        easing,
-        fill = "none"
-    ) {
-        if (!element || duration <= 0) {
-            return null;
-        }
-
+    function animate(element, from, to, duration, easing, fill = "none") {
+        if (!element || duration <= 0) return null;
         try {
-            return element.animate(
-                [from, to],
-                {
-                    duration,
-                    easing,
-                    fill
-                }
-            );
+            return element.animate([from, to], { duration, easing, fill });
         } catch (error) {
-            console.warn(
-                "[Smooth Tab Transition] Animation error:",
-                error
-            );
-
+            console.warn("[Smooth Tab Transition] Animation error:", error);
             return null;
         }
     }
 
-    /* ================================================
-       GLANCE DETECTION
-    ================================================ */
+    function currentFrame(element) {
+        const style = window.getComputedStyle(element);
+        return {
+            transform: style.transform === "none" ? "scale(1)" : style.transform,
+            filter: style.filter === "none" ? "blur(0px)" : style.filter,
+            opacity: Number(style.opacity)
+        };
+    }
 
-    /*
-     * Detects whether a browser belongs to a Glance view.
-     *
-     * Zen uses:
-     * - .zen-glance-overlay
-     * - #zen-glance-detached
-     * - zen-glance-tab
-     */
+    /* -------------------- GLANCE DETECTION -------------------- */
+
+    function getTabForBrowser(browser) {
+        try {
+            return gBrowser.getTabForBrowser(browser);
+        } catch {
+            return null;
+        }
+    }
+
+    function isGlanceTab(tab) {
+        return Boolean(tab && (
+            tab.hasAttribute("zen-glance-tab") ||
+            tab.hasAttribute("glance-closing")
+        ));
+    }
 
     function isGlanceBrowser(browser) {
         if (!browser) return false;
 
         if (
-            browser.closest(".zen-glance-overlay") ||
+            browser.hasAttribute("zen-glance-selected") ||
+            browser.closest(".browserSidebarContainer.zen-glance-overlay") ||
             browser.closest("#zen-glance-detached")
-        ) {
-            return true;
-        }
+        ) return true;
 
-        try {
-            const tab = gBrowser.getTabForBrowser(browser);
-
-            if (
-                tab?.hasAttribute("zen-glance-tab") ||
-                tab?.hasAttribute("glance-id")
-            ) {
-                return true;
-            }
-        } catch {
-            // Browser may not belong to a normal tab.
-        }
-
-        return false;
+        return isGlanceTab(getTabForBrowser(browser));
     }
 
-    function isGlanceTab(tab) {
+    function isGlanceParentBrowser(browser) {
+        if (!browser) return false;
+        const tab = getTabForBrowser(browser);
+
         return Boolean(
-            tab &&
-            (
-                tab.hasAttribute("zen-glance-tab") ||
-                tab.hasAttribute("glance-id")
-            )
+            tab?.hasAttribute("glance-id") ||
+            browser.closest(".browserSidebarContainer.zen-glance-background")
         );
     }
 
-    /*
-     * Finds the parent tab associated with a Glance tab.
-     *
-     * The owner property is preferred.
-     * The shared glance-id is used as fallback.
-     */
-
     function getGlanceParentTab(glanceTab) {
-        if (!glanceTab) return null;
-
-        if (
-            glanceTab.owner &&
-            glanceTab.owner !== glanceTab
-        ) {
-            return glanceTab.owner;
-        }
-
-        const glanceID = glanceTab.getAttribute("glance-id");
-
-        if (!glanceID) return null;
+        const id = glanceTab?.getAttribute("glance-id");
+        if (!id) return null;
 
         try {
-            return Array.from(gBrowser.tabs).find(tab => {
-                return (
-                    tab !== glanceTab &&
-                    tab.getAttribute("glance-id") === glanceID &&
-                    !tab.hasAttribute("zen-glance-tab")
-                );
-            }) || null;
+            return Array.from(gBrowser.tabs).find(tab =>
+                tab !== glanceTab &&
+                tab.getAttribute("glance-id") === id &&
+                !tab.hasAttribute("zen-glance-tab")
+            ) || null;
         } catch {
             return null;
         }
     }
 
-    /* ================================================
-       GLANCE SHADOW CONTROL
-    ================================================ */
+    /* -------------------- GLANCE CORNERS AND SHADOW -------------------- */
 
-    /*
-     * Zen normally applies:
-     *
-     * .browserStack {
-     *     box-shadow: var(--zen-big-shadow);
-     * }
-     *
-     * We temporarily hide this shadow while Glance loads.
-     *
-     * Once the top-level document finishes loading,
-     * data-stt-glance-loaded is added to browserStack.
-     *
-     * The native Zen shadow then becomes visible again.
-     */
-
-    function installGlanceShadowStyle() {
-        if (
-            document.getElementById(
-                "smooth-tab-transition-glance-style"
-            )
-        ) {
-            return;
-        }
+    function installGlanceStyle() {
+        if (document.getElementById("stt-glance-smooth-style")) return;
 
         const style = document.createElement("style");
-
-        style.id = "smooth-tab-transition-glance-style";
+        style.id = "stt-glance-smooth-style";
 
         style.textContent = `
-            .zen-glance-overlay .browserStack:not(
-                [data-stt-glance-loaded="true"]
-            ),
-            #zen-glance-detached .browserStack:not(
-                [data-stt-glance-loaded="true"]
-            ) {
+            :is(.browserSidebarContainer.zen-glance-overlay, #zen-glance-detached)
+                .browserContainer {
+                border-radius: calc(
+                    var(--zen-native-inner-radius) / var(--zen-squircle-value)
+                ) !important;
+                corner-shape: round;
+            }
+
+            :is(.browserSidebarContainer.zen-glance-overlay, #zen-glance-detached)
+                .browserContainer .browserStack {
+                overflow: hidden !important;
+                border-radius: calc(
+                    var(--zen-native-inner-radius) / var(--zen-squircle-value)
+                ) !important;
+                corner-shape: round;
+                background: var(--zen-glance-browser-background, Canvas) !important;
                 box-shadow: none !important;
+            }
+
+            :is(.browserSidebarContainer.zen-glance-overlay, #zen-glance-detached)
+                .browserContainer .browserStack > browser {
+                background: var(--zen-glance-browser-background, Canvas) !important;
+                border-radius: inherit !important;
+            }
+
+            /* Shadow is a separate overlay: only its opacity changes. */
+            :is(.browserSidebarContainer.zen-glance-overlay, #zen-glance-detached)
+                .browserContainer::after {
+                content: "";
+                position: absolute;
+                inset: 0;
+                z-index: 5;
+                pointer-events: none;
+                border-radius: inherit;
+                corner-shape: round;
+                box-shadow: var(--zen-big-shadow);
+                opacity: 0;
+                transition: opacity 180ms ease-out;
+            }
+
+            :is(.browserSidebarContainer.zen-glance-overlay, #zen-glance-detached)
+                .browserContainer[data-stt-glance-loaded="true"]::after {
+                opacity: 1;
+            }
+
+            @media (prefers-reduced-motion: reduce) {
+                :is(.browserSidebarContainer.zen-glance-overlay, #zen-glance-detached)
+                    .browserContainer::after {
+                    transition: none;
+                }
             }
         `;
 
         (document.documentElement || document).appendChild(style);
     }
 
-    function getGlanceStack(browser) {
-        return browser?.closest(".browserStack") || null;
+    function glanceWrapper(browser) {
+        return browser?.closest(".browserContainer") || null;
     }
-
-    function setGlanceShadowLoaded(browser, loaded) {
-        if (!browser) return;
-
-        const stack = getGlanceStack(browser);
-
-        if (!stack) return;
-
-        if (loaded) {
-            stack.setAttribute(
-                "data-stt-glance-loaded",
-                "true"
-            );
-        } else {
-            stack.removeAttribute(
-                "data-stt-glance-loaded"
-            );
-        }
-    }
-
-    /* ================================================
-       GLANCE CLOSE PROTECTION
-    ================================================ */
 
     /*
-     * When Glance closes, Zen restores the parent browser's
-     * active state. This can produce progress events even
-     * though the parent page has not actually navigated.
-     *
-     * We suppress loading animations on that parent briefly.
+     * Apply the rounded geometry as soon as Zen marks the overlay,
+     * before its first animated frame can be painted.
      */
+    function applyGlanceGeometry(host) {
+        if (!host?.querySelector) return;
 
-    function suppressParentAfterGlanceClose(glanceTab) {
-        const parentTab = getGlanceParentTab(glanceTab);
+        const wrapper = host.querySelector(".browserContainer");
+        const stack = wrapper?.querySelector(".browserStack");
+        const browser = stack?.querySelector("browser");
 
-        const parentBrowser = parentTab?.linkedBrowser;
+        if (!wrapper || !stack) return;
 
-        if (!parentBrowser) return;
+        const radius =
+            "calc(var(--zen-native-inner-radius) / var(--zen-squircle-value))";
+        const background =
+            "var(--zen-glance-browser-background, Canvas)";
 
-        glanceSuppressedUntil.set(
-            parentBrowser,
-            Date.now() + 1800
-        );
+        wrapper.style.setProperty("border-radius", radius, "important");
+        wrapper.style.setProperty("corner-shape", "round", "important");
 
-        const state = loadingStates.get(parentBrowser);
+        stack.style.setProperty("overflow", "hidden", "important");
+        stack.style.setProperty("border-radius", radius, "important");
+        stack.style.setProperty("corner-shape", "round", "important");
+        stack.style.setProperty("background", background, "important");
+        stack.style.setProperty("box-shadow", "none", "important");
 
-        if (state) {
-            clearLoadingState(
-                parentBrowser,
-                state
-            );
+        if (browser) {
+            browser.style.setProperty("background", background, "important");
+            browser.style.setProperty("border-radius", "inherit", "important");
         }
     }
 
-    function isGlanceSuppressed(browser) {
-        const until = glanceSuppressedUntil.get(browser);
+    function installGlanceGeometryObserver() {
+        if (window.__sttGlanceGeometryObserver) return;
 
-        return Boolean(
-            until &&
-            Date.now() < until
-        );
+        const observer = new MutationObserver(records => {
+            for (const record of records) {
+                if (record.type === "attributes") {
+                    const target = record.target;
+
+                    if (
+                        target.matches?.(
+                            ".browserSidebarContainer.zen-glance-overlay"
+                        )
+                    ) {
+                        applyGlanceGeometry(target);
+                    }
+                }
+
+                if (record.type === "childList") {
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+
+                        if (
+                            node.matches?.(
+                                "#zen-glance-detached, .browserSidebarContainer.zen-glance-overlay"
+                            )
+                        ) {
+                            applyGlanceGeometry(node);
+                        }
+
+                        node.querySelectorAll?.(
+                            "#zen-glance-detached, .browserSidebarContainer.zen-glance-overlay"
+                        ).forEach(applyGlanceGeometry);
+                    }
+
+                    const detachedHost =
+                        record.target.closest?.("#zen-glance-detached");
+
+                    if (detachedHost) applyGlanceGeometry(detachedHost);
+                }
+            }
+        });
+
+        observer.observe(document.documentElement, {
+            subtree: true,
+            childList: true,
+            attributes: true,
+            attributeFilter: ["class"]
+        });
+
+        window.__sttGlanceGeometryObserver = observer;
+    }
+
+    function setGlanceLoaded(browser, loaded) {
+        if (!isGlanceBrowser(browser)) return;
+
+        const wrapper = glanceWrapper(browser);
+        if (!wrapper) return;
+
+        if (loaded) {
+            wrapper.setAttribute("data-stt-glance-loaded", "true");
+        } else {
+            wrapper.removeAttribute("data-stt-glance-loaded");
+        }
     }
 
     function onGlanceOpen(event) {
-        const glanceTab = event.target;
+        // Zen dispatches GlanceOpen on the parent after the native opening animation.
+        const parentTab = event.target;
+        const id = parentTab?.getAttribute?.("glance-id");
+        if (!id) return;
 
-        if (!isGlanceTab(glanceTab)) return;
+        let glanceTab = null;
 
-        const parentTab = getGlanceParentTab(glanceTab);
-        const parentBrowser = parentTab?.linkedBrowser;
+        try {
+            glanceTab = Array.from(gBrowser.tabs).find(tab =>
+                tab !== parentTab &&
+                tab.hasAttribute("zen-glance-tab") &&
+                tab.getAttribute("glance-id") === id
+            ) || null;
+        } catch {
+            return;
+        }
 
-        if (!parentBrowser) return;
+        const browser = glanceTab?.linkedBrowser;
+        if (!browser) return;
 
-        /*
-         * Suppress accidental parent loading effects
-         * while Glance is being opened.
-         */
-        glanceSuppressedUntil.set(
-            parentBrowser,
-            Date.now() + 1800
-        );
+        let loading = false;
+
+        try {
+            loading = Boolean(browser.webProgress?.isLoadingDocument);
+        } catch {
+            // Keep the shadow hidden if load state cannot be determined.
+        }
+
+        setGlanceLoaded(browser, !loading);
     }
 
     function onGlanceClose(event) {
+        // Zen dispatches GlanceClose on the child after the native close animation.
         const glanceTab = event.target;
+        if (!glanceTab?.getAttribute) return;
 
-        if (!isGlanceTab(glanceTab)) return;
+        const glanceBrowser = glanceTab.linkedBrowser;
 
-        suppressParentAfterGlanceClose(glanceTab);
+        if (glanceBrowser) {
+            const glanceState = loadingStates.get(glanceBrowser);
+            if (glanceState) {
+                clearLoadingState(glanceBrowser, glanceState);
+            }
+        }
+
+        const parentBrowser =
+            getGlanceParentTab(glanceTab)?.linkedBrowser;
+
+        if (!parentBrowser) return;
+
+        glanceParentGuards.set(parentBrowser, {
+            uri: parentBrowser.currentURI?.spec || "",
+            expires: Date.now() + 1400,
+            sawStart: false
+        });
+
+        const parentState = loadingStates.get(parentBrowser);
+        if (parentState) {
+            clearLoadingState(parentBrowser, parentState);
+        }
     }
 
-    function onGlanceTabClose(event) {
-        const tab = event.target;
+    function activeGlanceGuard(browser) {
+        const guard = glanceParentGuards.get(browser);
+        if (!guard) return null;
 
-        if (!isGlanceTab(tab)) return;
+        if (Date.now() > guard.expires) {
+            glanceParentGuards.delete(browser);
+            return null;
+        }
 
-        suppressParentAfterGlanceClose(tab);
+        const uri = browser.currentURI?.spec || "";
+
+        if (uri && guard.uri && uri !== guard.uri) {
+            glanceParentGuards.delete(browser);
+            return null;
+        }
+
+        return guard;
     }
 
-    /* ================================================
-       TAB TRANSITION
-    ================================================ */
+    /* -------------------- TAB TRANSITION -------------------- */
 
-    function getTabContainer(tab) {
+    function tabContainer(tab) {
         const browser = tab?.linkedBrowser;
-
         if (!browser) return null;
 
-        return (
-            browser.closest(".browserSidebarContainer") ||
+        return browser.closest(".browserSidebarContainer") ||
             browser.closest(".browserStack") ||
-            browser.parentElement
-        );
+            browser.parentElement;
     }
 
     function isSplitViewTab(tab) {
-        return Boolean(
-            tab?.group?.hasAttribute?.("split-view-group")
-        );
+        return Boolean(tab?.group?.hasAttribute?.("split-view-group"));
     }
 
-    function getTabTransitionTarget(tab) {
-        if (!tab) return null;
-
-        if (isSplitViewTab(tab)) {
-            return gBrowser.tabpanels || null;
-        }
-
-        return getTabContainer(tab);
+    function tabTransitionTarget(tab) {
+        return isSplitViewTab(tab)
+            ? (gBrowser.tabpanels || null)
+            : tabContainer(tab);
     }
 
     function cancelTabAnimation(element) {
-        if (!element) return;
-
-        const animation = tabAnimations.get(element);
-
+        const animation = element && tabAnimations.get(element);
         if (!animation) return;
 
         try {
@@ -579,18 +486,8 @@
         tabAnimations.delete(element);
     }
 
-    function animateTabPanel(
-        element,
-        from,
-        to,
-        settings
-    ) {
-        if (
-            !element ||
-            settings.duration <= 0
-        ) {
-            return;
-        }
+    function animateTabPanel(element, from, to, settings) {
+        if (!element || settings.duration <= 0) return;
 
         cancelTabAnimation(element);
 
@@ -605,15 +502,10 @@
 
         if (!animation) return;
 
-        tabAnimations.set(
-            element,
-            animation
-        );
+        tabAnimations.set(element, animation);
 
         animation.onfinish = () => {
-            if (
-                tabAnimations.get(element) === animation
-            ) {
+            if (tabAnimations.get(element) === animation) {
                 tabAnimations.delete(element);
             }
         };
@@ -621,114 +513,52 @@
 
     function animateTabChange(event) {
         const settings = getSettings();
-
-        if (
-            !settings.enabled ||
-            !shouldAnimate(settings)
-        ) {
-            return;
-        }
+        if (!settings.enabled || !shouldAnimate(settings)) return;
 
         const newTab = gBrowser.selectedTab;
         const oldTab = event.detail?.previousTab;
 
-        if (
-            !oldTab ||
-            !newTab ||
-            oldTab === newTab
-        ) {
-            return;
-        }
+        if (!oldTab || !newTab || oldTab === newTab) return;
 
-        /*
-         * Glance is handled by Zen itself.
-         * Do not apply normal tab animations to it.
-         */
-        if (
-            isGlanceTab(oldTab) ||
-            isGlanceTab(newTab)
-        ) {
-            return;
-        }
+        // Glance already has its own native lift/arc animation.
+        if (isGlanceTab(oldTab) || isGlanceTab(newTab)) return;
 
-        const oldIsSplit = isSplitViewTab(oldTab);
-        const newIsSplit = isSplitViewTab(newTab);
+        const oldSplit = isSplitViewTab(oldTab);
+        const newSplit = isSplitViewTab(newTab);
 
         if (
-            oldIsSplit &&
-            newIsSplit &&
+            oldSplit &&
+            newSplit &&
             oldTab.group === newTab.group
         ) {
             return;
         }
 
-        const hidden = getTabHiddenFrame(settings);
+        const hidden = tabHiddenFrame(settings);
         const visible = visibleFrame();
 
-        /*
-         * Split View behaves as a single visual unit.
-         */
-        if (oldIsSplit || newIsSplit) {
-            const splitTarget = gBrowser.tabpanels;
-
-            if (!splitTarget) return;
-
-            animateTabPanel(
-                splitTarget,
-                hidden,
-                visible,
-                settings
-            );
-
+        if (oldSplit || newSplit) {
+            if (gBrowser.tabpanels) {
+                animateTabPanel(
+                    gBrowser.tabpanels,
+                    hidden,
+                    visible,
+                    settings
+                );
+            }
             return;
         }
 
-        const oldContainer = getTabTransitionTarget(oldTab);
-        const newContainer = getTabTransitionTarget(newTab);
+        const oldContainer = tabTransitionTarget(oldTab);
+        const newContainer = tabTransitionTarget(newTab);
 
-        if (
-            !oldContainer ||
-            !newContainer
-        ) {
-            return;
-        }
+        if (!oldContainer || !newContainer) return;
 
-        animateTabPanel(
-            oldContainer,
-            visible,
-            hidden,
-            settings
-        );
-
-        animateTabPanel(
-            newContainer,
-            hidden,
-            visible,
-            settings
-        );
+        animateTabPanel(oldContainer, visible, hidden, settings);
+        animateTabPanel(newContainer, hidden, visible, settings);
     }
 
-    /* ================================================
-       LOADING STATE CLEANUP
-    ================================================ */
-
-    function getCurrentFrame(element) {
-        const style = window.getComputedStyle(element);
-
-        return {
-            transform:
-                style.transform === "none"
-                    ? "scale(1)"
-                    : style.transform,
-
-            filter:
-                style.filter === "none"
-                    ? "blur(0px)"
-                    : style.filter,
-
-            opacity: Number(style.opacity)
-        };
-    }
+    /* -------------------- LOADING TRANSITION -------------------- */
 
     function clearLoadingState(browser, state) {
         if (!state) return;
@@ -744,66 +574,29 @@
             } catch {
                 // Best-effort cleanup.
             }
-
             state.animation = null;
         }
 
-        if (
-            loadingStates.get(browser) === state
-        ) {
+        if (loadingStates.get(browser) === state) {
             loadingStates.delete(browser);
         }
     }
 
-    /* ================================================
-       LOADING START
-    ================================================ */
-
     function animateLoadingStart(browser, settings) {
-        if (
-            !browser ||
-            !browser.isConnected
-        ) {
-            return;
-        }
-
-        /*
-         * Never animate the Glance browser itself.
-         *
-         * Its appearance is controlled by Zen's native
-         * Glance animation and the delayed shadow rule.
-         */
-        if (isGlanceBrowser(browser)) {
-            setGlanceShadowLoaded(browser, false);
-            return;
-        }
-
-        /*
-         * Do not animate a parent browser during
-         * Glance opening or closing.
-         */
-        if (isGlanceSuppressed(browser)) {
-            return;
-        }
+        if (!browser || !browser.isConnected) return;
 
         const previous = loadingStates.get(browser);
-
-        let startFrame = visibleFrame();
+        let from = visibleFrame();
 
         if (previous) {
             try {
-                startFrame = getCurrentFrame(browser);
+                from = currentFrame(browser);
             } catch {
-                startFrame = getLoadingHiddenFrame(settings);
+                from = loadingHiddenFrame(settings);
             }
 
-            clearLoadingState(
-                browser,
-                previous
-            );
+            clearLoadingState(browser, previous);
         }
-
-        const hidden = getLoadingHiddenFrame(settings);
 
         const state = {
             animation: null,
@@ -813,39 +606,24 @@
 
         state.animation = animate(
             browser,
-            startFrame,
-            hidden,
+            from,
+            loadingHiddenFrame(settings),
             settings.loadingDuration,
             settings.loadingEasing,
             "forwards"
         );
 
         state.timer = window.setTimeout(
-            () => {
-                finishLoading(browser);
-            },
+            () => finishLoading(browser),
             settings.loadingTimeout
         );
 
-        loadingStates.set(
-            browser,
-            state
-        );
+        loadingStates.set(browser, state);
     }
-
-    /* ================================================
-       LOADING FINISH
-    ================================================ */
 
     function finishLoading(browser) {
         const state = loadingStates.get(browser);
-
-        if (
-            !state ||
-            state.finishing
-        ) {
-            return;
-        }
+        if (!state || state.finishing) return;
 
         state.finishing = true;
 
@@ -856,24 +634,17 @@
 
         const settings = getSettings();
 
-        if (
-            !settings.loadingEnabled ||
-            !shouldAnimate(settings)
-        ) {
-            clearLoadingState(
-                browser,
-                state
-            );
-
+        if (!settings.loadingEnabled || !shouldAnimate(settings)) {
+            clearLoadingState(browser, state);
             return;
         }
 
-        let currentFrame = getLoadingHiddenFrame(settings);
+        let from = loadingHiddenFrame(settings);
 
         try {
-            currentFrame = getCurrentFrame(browser);
+            from = currentFrame(browser);
         } catch {
-            // Use configured hidden frame.
+            // Use the configured hidden frame.
         }
 
         if (state.animation) {
@@ -882,13 +653,12 @@
             } catch {
                 // Best-effort cleanup.
             }
-
             state.animation = null;
         }
 
         const completion = animate(
             browser,
-            currentFrame,
+            from,
             visibleFrame(),
             settings.completionDuration,
             settings.loadingEasing,
@@ -898,117 +668,84 @@
         state.animation = completion;
 
         if (!completion) {
-            clearLoadingState(
-                browser,
-                state
-            );
-
+            clearLoadingState(browser, state);
             return;
         }
 
         completion.onfinish = () => {
-            clearLoadingState(
-                browser,
-                state
-            );
+            clearLoadingState(browser, state);
         };
     }
 
-    /* ================================================
-       PROGRESS LISTENER
-    ================================================ */
+    /* -------------------- PROGRESS LISTENER -------------------- */
 
-    function onProgressStateChange(
-        browser,
-        webProgress,
-        request,
-        flags
-    ) {
-        if (
-            !browser ||
-            !webProgress?.isTopLevel
-        ) {
-            return;
-        }
+    function onProgressStateChange(browser, webProgress, flags) {
+        if (!browser || !webProgress?.isTopLevel) return;
 
         const listener = Ci.nsIWebProgressListener;
+        if (!(flags & listener.STATE_IS_NETWORK)) return;
 
-        const isNetwork = Boolean(
-            flags & listener.STATE_IS_NETWORK
-        );
-
-        if (!isNetwork) return;
-
-        const isStart = Boolean(
-            flags & listener.STATE_START
-        );
-
-        const isStop = Boolean(
-            flags & listener.STATE_STOP
-        );
+        const isStart = Boolean(flags & listener.STATE_START);
+        const isStop = Boolean(flags & listener.STATE_STOP);
+        const glance = isGlanceBrowser(browser);
 
         /*
-         * GLANCE BROWSER:
-         *
-         * Hide its shadow when loading starts.
-         * Restore the native shadow only after
-         * the top-level document finishes loading.
-         *
-         * No blur or scale animation is applied.
+         * Zen animates/scales the parent itself during Glance.
+         * Never add our loading transform to that background page.
          */
-        if (isGlanceBrowser(browser)) {
-            if (isStart) {
-                setGlanceShadowLoaded(
-                    browser,
-                    false
-                );
-            }
-
-            if (isStop) {
-                setGlanceShadowLoaded(
-                    browser,
-                    true
-                );
-            }
-
+        if (!glance && isGlanceParentBrowser(browser)) {
+            const state = loadingStates.get(browser);
+            if (state) clearLoadingState(browser, state);
             return;
         }
 
         /*
-         * PARENT BROWSER:
-         *
-         * Ignore artificial loading events caused
-         * by Glance opening or closing.
+         * Ignore unchanged-URI restore notifications during close.
          */
-        if (isGlanceSuppressed(browser)) {
-            return;
+        if (!glance) {
+            const guard = activeGlanceGuard(browser);
+
+            if (guard) {
+                if (isStart) guard.sawStart = true;
+
+                if (isStop && guard.sawStart) {
+                    glanceParentGuards.delete(browser);
+                }
+
+                return;
+            }
+        }
+
+        // Shadow visibility is independent from the Loading Transition toggle.
+        if (glance && isStart) {
+            setGlanceLoaded(browser, false);
+        }
+
+        if (glance && isStop) {
+            let stillLoading = false;
+
+            try {
+                stillLoading = Boolean(webProgress.isLoadingDocument);
+            } catch {
+                // STATE_STOP is the fallback signal.
+            }
+
+            if (!stillLoading) {
+                setGlanceLoaded(browser, true);
+            }
         }
 
         const settings = getSettings();
 
-        if (
-            !settings.loadingEnabled ||
-            !shouldAnimate(settings)
-        ) {
-            if (!settings.loadingEnabled) {
-                const state = loadingStates.get(browser);
-
-                if (state) {
-                    clearLoadingState(
-                        browser,
-                        state
-                    );
-                }
-            }
-
+        if (!settings.loadingEnabled || !shouldAnimate(settings)) {
+            const state = loadingStates.get(browser);
+            if (state) clearLoadingState(browser, state);
             return;
         }
 
         if (isStart) {
-            animateLoadingStart(
-                browser,
-                settings
-            );
+            // Glance and ordinary pages share the exact same animation path.
+            animateLoadingStart(browser, settings);
         }
 
         if (isStop) {
@@ -1017,20 +754,9 @@
     }
 
     const progressListener = {
-        onStateChange(
-            browser,
-            webProgress,
-            request,
-            flags,
-            status
-        ) {
+        onStateChange(browser, webProgress, request, flags, status) {
             try {
-                onProgressStateChange(
-                    browser,
-                    webProgress,
-                    request,
-                    flags
-                );
+                onProgressStateChange(browser, webProgress, flags);
             } catch (error) {
                 console.warn(
                     "[Smooth Tab Transition] Progress listener error:",
@@ -1039,72 +765,55 @@
             }
         },
 
+        onLocationChange(browser, webProgress, request, location, flags) {
+            try {
+                const guard = glanceParentGuards.get(browser);
+                if (!guard) return;
+
+                const newURI = location?.spec || "";
+
+                if (newURI && guard.uri && newURI !== guard.uri) {
+                    glanceParentGuards.delete(browser);
+
+                    const settings = getSettings();
+
+                    if (
+                        settings.loadingEnabled &&
+                        shouldAnimate(settings) &&
+                        !isGlanceParentBrowser(browser)
+                    ) {
+                        animateLoadingStart(browser, settings);
+                    }
+                }
+            } catch (error) {
+                console.warn(
+                    "[Smooth Tab Transition] Location listener error:",
+                    error
+                );
+            }
+        },
+
         onProgressChange() {},
-        onLocationChange() {},
         onStatusChange() {},
         onSecurityChange() {},
         onContentBlockingEvent() {}
     };
 
-    /* ================================================
-       INITIALIZATION
-    ================================================ */
+    /* -------------------- INITIALIZATION -------------------- */
 
     function init() {
-        if (
-            window.__smoothTabTransition111Initialized
-        ) {
-            return;
-        }
+        if (window.__smoothTabTransition112Initialized) return;
+        window.__smoothTabTransition112Initialized = true;
 
-        window.__smoothTabTransition111Initialized = true;
+        installGlanceStyle();
+        installGlanceGeometryObserver();
 
-        /*
-         * Install the delayed Glance shadow rule.
-         */
-        installGlanceShadowStyle();
+        window.addEventListener("TabSelect", animateTabChange, true);
+        window.addEventListener("GlanceOpen", onGlanceOpen, true);
+        window.addEventListener("GlanceClose", onGlanceClose, true);
 
-        /*
-         * Normal tab transition listener.
-         */
-        window.addEventListener(
-            "TabSelect",
-            animateTabChange,
-            true
-        );
-
-        /*
-         * Glance lifecycle events.
-         */
-        window.addEventListener(
-            "GlanceOpen",
-            onGlanceOpen,
-            true
-        );
-
-        window.addEventListener(
-            "GlanceClose",
-            onGlanceClose,
-            true
-        );
-
-        /*
-         * Backup protection:
-         * catch the Glance tab before Zen removes it.
-         */
-        window.addEventListener(
-            "TabClose",
-            onGlanceTabClose,
-            true
-        );
-
-        /*
-         * Independent loading listener.
-         */
         try {
-            gBrowser.addTabsProgressListener(
-                progressListener
-            );
+            gBrowser.addTabsProgressListener(progressListener);
         } catch (error) {
             console.error(
                 "[Smooth Tab Transition] Could not register loading listener:",
@@ -1113,18 +822,13 @@
         }
 
         console.log(
-            "[Smooth Tab Transition] v1.1.1 Glance Fix loaded successfully."
+            "[Smooth Tab Transition] v1.1.2 Glance Smooth Fix loaded successfully."
         );
     }
 
     if (gBrowser?.tabContainer) {
         init();
     } else {
-        window.addEventListener(
-            "load",
-            init,
-            { once: true }
-        );
+        window.addEventListener("load", init, { once: true });
     }
-
 })();
